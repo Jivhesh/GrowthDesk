@@ -45,16 +45,15 @@ export default function BulkWhatsAppModal({
   const [messageText, setMessageText] = useState('');
   const [currentIndex, setCurrentIndex] = useState(0);
   const [sentIds, setSentIds] = useState([]);
-  const [waitingForReturn, setWaitingForReturn] = useState(false);
-  const [popupBlocked, setPopupBlocked] = useState(false);
+  const [openedCurrent, setOpenedCurrent] = useState(false);
 
-  const waitingRef = useRef(false);
+  const openedRef = useRef(false);
   const indexRef = useRef(0);
   const stepRef = useRef('compose');
 
   useEffect(() => {
-    waitingRef.current = waitingForReturn;
-  }, [waitingForReturn]);
+    openedRef.current = openedCurrent;
+  }, [openedCurrent]);
 
   useEffect(() => {
     indexRef.current = currentIndex;
@@ -69,8 +68,7 @@ export default function BulkWhatsAppModal({
     setStep('compose');
     setCurrentIndex(0);
     setSentIds([]);
-    setWaitingForReturn(false);
-    setPopupBlocked(false);
+    setOpenedCurrent(false);
 
     const first = allTemplates[0];
     if (first) {
@@ -83,19 +81,7 @@ export default function BulkWhatsAppModal({
     return (messageText || '').replace(/\{business\}/gi, businessName || 'our business');
   }, [messageText, businessName]);
 
-  const openWhatsAppForCustomer = (cust) => {
-    if (!cust) return false;
-    const url = buildWhatsAppUrl(cust.phone, resolvedTemplate, cust.name);
-    const win = window.open(url, '_blank', 'noopener,noreferrer');
-    if (!win) {
-      setPopupBlocked(true);
-      return false;
-    }
-    setPopupBlocked(false);
-    return true;
-  };
-
-  const advanceToNext = (completedIdx) => {
+  const markAndAdvance = (completedIdx) => {
     const completedCustomer = validCustomers[completedIdx];
     if (completedCustomer) {
       const preview = resolvedTemplate.replace(/\{name\}/gi, completedCustomer.name || 'there');
@@ -103,28 +89,25 @@ export default function BulkWhatsAppModal({
       setSentIds((prev) => (prev.includes(completedCustomer.id) ? prev : [...prev, completedCustomer.id]));
     }
 
+    setOpenedCurrent(false);
     const nextIdx = completedIdx + 1;
     if (nextIdx >= validCustomers.length) {
-      setWaitingForReturn(false);
       setStep('done');
       return;
     }
-
     setCurrentIndex(nextIdx);
-    setWaitingForReturn(true);
-    openWhatsAppForCustomer(validCustomers[nextIdx]);
   };
 
-  // Auto-advance when user switches back from WhatsApp to GrowthDesk
+  // When the user returns from WhatsApp, automatically mark the current person sent
+  // and cue up the next person's 1-tap button (no background window.open = zero popup blocks)
   useEffect(() => {
     if (!isOpen) return;
 
     const handleReturn = () => {
       if (document.visibilityState === 'hidden') return;
-      if (stepRef.current !== 'queue' || !waitingRef.current) return;
-      // Prevent duplicate triggers for the same customer
-      waitingRef.current = false;
-      advanceToNext(indexRef.current);
+      if (stepRef.current !== 'queue' || !openedRef.current) return;
+      openedRef.current = false;
+      markAndAdvance(indexRef.current);
     };
 
     window.addEventListener('focus', handleReturn);
@@ -150,22 +133,19 @@ export default function BulkWhatsAppModal({
 
   const handleStartQueue = () => {
     if (validCustomers.length === 0 || !messageText.trim()) return;
-    setStep('queue');
     setCurrentIndex(0);
-    setWaitingForReturn(true);
-    openWhatsAppForCustomer(validCustomers[0]);
+    setOpenedCurrent(false);
+    setStep('queue');
   };
 
   const handleSkipCustomer = () => {
+    setOpenedCurrent(false);
     const nextIdx = currentIndex + 1;
     if (nextIdx >= validCustomers.length) {
-      setWaitingForReturn(false);
       setStep('done');
       return;
     }
     setCurrentIndex(nextIdx);
-    setWaitingForReturn(true);
-    openWhatsAppForCustomer(validCustomers[nextIdx]);
   };
 
   const skippedCount = customers.length - validCustomers.length;
@@ -239,7 +219,7 @@ export default function BulkWhatsAppModal({
             </div>
 
             <div className="queue-tip">
-              WhatsApp will open for each person with the message typed. Just tap <strong>Send</strong> in WhatsApp, then switch back here—the next person opens automatically.
+              Tap <strong>Open WhatsApp</strong> for each person, hit <strong>Send</strong> in WhatsApp, and switch back—GrowthDesk automatically marks them sent and cues up the next person.
             </div>
             <p className="pro-tier-note">
               Free Queue (best for 5–30 messages/day) &middot; Need 200+ zero-click broadcasts? Ask about Pro Cloud API.
@@ -255,7 +235,7 @@ export default function BulkWhatsAppModal({
                 onClick={handleStartQueue}
                 disabled={!messageText.trim()}
               >
-                Send WhatsApp ({validCustomers.length})
+                Start Sending ({validCustomers.length})
               </button>
             </div>
           </div>
@@ -276,15 +256,9 @@ export default function BulkWhatsAppModal({
               </div>
             </div>
 
-            {popupBlocked ? (
-              <div className="alert alert-warning">
-                Your browser blocked the automatic tab. Tap <strong>Open WhatsApp</strong> below to continue.
-              </div>
-            ) : (
-              <p className="queue-status-text">
-                Tap <strong>Send</strong> in WhatsApp, then come back to this tab to open the next person automatically.
-              </p>
-            )}
+            <p className="queue-status-text">
+              Tap <strong>Open WhatsApp</strong>, hit Send, then come back here—the next person will be ready automatically.
+            </p>
 
             <div className="queue-actions-stack">
               <a
@@ -292,7 +266,7 @@ export default function BulkWhatsAppModal({
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-primary btn-block"
-                onClick={() => setWaitingForReturn(true)}
+                onClick={() => setOpenedCurrent(true)}
               >
                 Open WhatsApp for {currentCustomer.name}
               </a>
@@ -301,7 +275,7 @@ export default function BulkWhatsAppModal({
                 <button
                   type="button"
                   className="btn btn-outline"
-                  onClick={() => advanceToNext(currentIndex)}
+                  onClick={() => markAndAdvance(currentIndex)}
                 >
                   Mark Sent &amp; Next &rarr;
                 </button>
