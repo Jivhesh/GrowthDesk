@@ -3,9 +3,16 @@ import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { useAuth } from '../lib/AuthContext';
 import CustomerModal from '../components/CustomerModal';
+import ImportCustomersModal from '../components/ImportCustomersModal';
 import BulkWhatsAppModal from '../components/BulkWhatsAppModal';
 import { formatDisplayPhone, isValidWhatsAppPhone } from '../utils/whatsapp';
-import { getSentTodayIds, markCustomerSentToday } from '../utils/sentToday';
+import {
+  getSentTodayIds,
+  markCustomerSentToday,
+  isDateToday,
+  formatLastMessaged,
+  needsFollowUp
+} from '../utils/sentToday';
 
 export default function Customers() {
   const { user, business } = useAuth();
@@ -13,19 +20,23 @@ export default function Customers() {
 
   const [customers, setCustomers] = useState([]);
   const [savedTemplates, setSavedTemplates] = useState([]);
+  const [hasMessagedAtCol, setHasMessagedAtCol] = useState(true);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState(null);
+  const [successMsg, setSuccessMsg] = useState(null);
   const [actionLoading, setActionLoading] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeFilter, setActiveFilter] = useState('all'); // 'all' | 'followup' | 'never'
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [sentTodayIds, setSentTodayIds] = useState(() => getSentTodayIds(user?.id));
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState(null);
   const [deletingCustomer, setDeletingCustomer] = useState(null);
-  const [bulkTargets, setBulkTargets] = useState(null); // array of customers or null
+  const [bulkTargets, setBulkTargets] = useState(null);
 
   useEffect(() => {
     setSentTodayIds(getSentTodayIds(user?.id));
@@ -36,19 +47,28 @@ export default function Customers() {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [custRes, tplRes] = await Promise.all([
-        supabase
+      let custRes = await supabase
+        .from('customers')
+        .select('id, name, phone, created_at, last_messaged_at')
+        .order('created_at', { ascending: false });
+
+      if (custRes.error && /last_messaged_at/i.test(custRes.error.message || '')) {
+        setHasMessagedAtCol(false);
+        custRes = await supabase
           .from('customers')
           .select('id, name, phone, created_at')
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('campaigns')
-          .select('id, name, message_template')
-          .order('created_at', { ascending: false })
-      ]);
+          .order('created_at', { ascending: false });
+      } else {
+        setHasMessagedAtCol(true);
+      }
 
       if (custRes.error) throw custRes.error;
       setCustomers(custRes.data || []);
+
+      const tplRes = await supabase
+        .from('campaigns')
+        .select('id, name, message_template')
+        .order('created_at', { ascending: false });
 
       if (!tplRes.error) {
         setSavedTemplates(tplRes.data || []);
@@ -65,15 +85,37 @@ export default function Customers() {
     fetchData();
   }, [user]);
 
+  const getEffectiveLastMessaged = (cust) => {
+    if (cust.last_messaged_at) return cust.last_messaged_at;
+    if (sentTodayIds.has(cust.id)) return new Date().toISOString();
+    return null;
+  };
+
+  const followUpCount = useMemo(
+    () => customers.filter((c) => needsFollowUp(getEffectiveLastMessaged(c), 30)).length,
+    [customers, sentTodayIds]
+  );
+
+  const neverMessagedCount = useMemo(
+    () => customers.filter((c) => !getEffectiveLastMessaged(c)).length,
+    [customers, sentTodayIds]
+  );
+
   const filteredCustomers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return customers;
     return customers.filter((c) => {
-      const nameMatch = c.name?.toLowerCase().includes(q);
-      const phoneMatch = c.phone?.toLowerCase().includes(q);
-      return nameMatch || phoneMatch;
+      const matchesSearch =
+        !q ||
+        c.name?.toLowerCase().includes(q) ||
+        c.phone?.toLowerCase().includes(q);
+      if (!matchesSearch) return false;
+
+      const lastMsg = getEffectiveLastMessaged(c);
+      if (activeFilter === 'followup') return needsFollowUp(lastMsg, 30);
+      if (activeFilter === 'never') return !lastMsg;
+      return true;
     });
-  }, [customers, searchQuery]);
+  }, [customers, searchQuery, activeFilter, sentTodayIds]);
 
   const allFilteredSelected =
     filteredCustomers.length > 0 &&
@@ -112,12 +154,16 @@ export default function Customers() {
     if (!user) return;
     setActionLoading(true);
     setErrorMsg(null);
+    setSuccessMsg(null);
     try {
       const { data: { session: activeSession } } = await supabase.auth.getSession();
       if (!activeSession?.user) {
         throw new Error('Your session expired. Please log out and sign in again.');
       }
       const activeUserId = activeSession.user.id;
+      const selectCols = hasMessagedAtCol
+        ? 'id, name, phone, created_at, last_messaged_at'
+        : 'id, name, phone, created_at';
 
       if (editingCustomer) {
         const { data, error } = await supabase
@@ -128,7 +174,7 @@ export default function Customers() {
             business_id: activeUserId
           })
           .eq('id', editingCustomer.id)
-          .select('id, name, phone, created_at')
+          .select(selectCols)
           .single();
 
         if (error) throw error;
@@ -141,7 +187,7 @@ export default function Customers() {
             phone: formData.phone,
             business_id: activeUserId
           })
-          .select('id, name, phone, created_at')
+          .select(selectCols)
           .single();
 
         if (error) throw error;
@@ -153,6 +199,44 @@ export default function Customers() {
     } catch (err) {
       console.error('Error saving customer:', err);
       setErrorMsg('Could not save person: ' + err.message);
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleBulkImport = async (rows) => {
+    if (!user || rows.length === 0) return;
+    setActionLoading(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const { data: { session: activeSession } } = await supabase.auth.getSession();
+      if (!activeSession?.user) {
+        throw new Error('Your session expired. Please log out and sign in again.');
+      }
+      const activeUserId = activeSession.user.id;
+      const selectCols = hasMessagedAtCol
+        ? 'id, name, phone, created_at, last_messaged_at'
+        : 'id, name, phone, created_at';
+
+      const payload = rows.map((r) => ({
+        name: r.name,
+        phone: r.phone,
+        business_id: activeUserId
+      }));
+
+      const { data, error } = await supabase
+        .from('customers')
+        .insert(payload)
+        .select(selectCols);
+
+      if (error) throw error;
+      setCustomers((prev) => [...(data || []), ...prev]);
+      setIsImportOpen(false);
+      setSuccessMsg(`Imported ${(data || []).length} customers.`);
+    } catch (err) {
+      console.error('Error importing customers:', err);
+      setErrorMsg('Could not import customers: ' + err.message);
     } finally {
       setActionLoading(false);
     }
@@ -184,9 +268,27 @@ export default function Customers() {
     }
   };
 
-  const handleMarkSent = (customer, preview) => {
+  const handleMarkSent = async (customer, preview) => {
+    const nowIso = new Date().toISOString();
     markCustomerSentToday(user?.id, customer, preview);
     setSentTodayIds(getSentTodayIds(user?.id));
+
+    // Optimistically update local state
+    setCustomers((prev) =>
+      prev.map((c) => (c.id === customer.id ? { ...c, last_messaged_at: nowIso } : c))
+    );
+
+    // Persist cross-device timestamp in Supabase
+    if (hasMessagedAtCol) {
+      const { error } = await supabase
+        .from('customers')
+        .update({ last_messaged_at: nowIso })
+        .eq('id', customer.id);
+
+      if (error && /last_messaged_at/i.test(error.message || '')) {
+        setHasMessagedAtCol(false);
+      }
+    }
   };
 
   return (
@@ -199,16 +301,25 @@ export default function Customers() {
             {customers.length} {customers.length === 1 ? 'person' : 'people'} saved
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => {
-            setEditingCustomer(null);
-            setIsModalOpen(true);
-          }}
-        >
-          + Add Person
-        </button>
+        <div className="header-actions-group">
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setIsImportOpen(true)}
+          >
+            Import List
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              setEditingCustomer(null);
+              setIsModalOpen(true);
+            }}
+          >
+            + Add Person
+          </button>
+        </div>
       </div>
 
       {errorMsg && (
@@ -217,7 +328,13 @@ export default function Customers() {
         </div>
       )}
 
-      {/* Search + Select All Bar */}
+      {successMsg && (
+        <div className="alert alert-success" role="status">
+          {successMsg}
+        </div>
+      )}
+
+      {/* Search + 1-Tap Follow-Up Filters + Select All */}
       {!loading && customers.length > 0 && (
         <div className="search-toolbar">
           <input
@@ -228,6 +345,30 @@ export default function Customers() {
             aria-label="Search customers"
             className="search-input"
           />
+
+          <div className="filter-pills" role="group" aria-label="Filter customers">
+            <button
+              type="button"
+              className={`chip-btn ${activeFilter === 'all' ? 'active' : ''}`}
+              onClick={() => setActiveFilter('all')}
+            >
+              All ({customers.length})
+            </button>
+            <button
+              type="button"
+              className={`chip-btn ${activeFilter === 'followup' ? 'active' : ''}`}
+              onClick={() => setActiveFilter('followup')}
+            >
+              Needs Follow-up 30d+ ({followUpCount})
+            </button>
+            <button
+              type="button"
+              className={`chip-btn ${activeFilter === 'never' ? 'active' : ''}`}
+              onClick={() => setActiveFilter('never')}
+            >
+              Never Messaged ({neverMessagedCount})
+            </button>
+          </div>
 
           <label className="select-all-label">
             <input
@@ -255,41 +396,55 @@ export default function Customers() {
           <div className="empty-icon" aria-hidden="true">👥</div>
           <h2>No customers yet</h2>
           <p className="text-muted">
-            Add your first customer with just a name and phone number.
+            Add your first customer or paste your existing list in one tap.
           </p>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              setEditingCustomer(null);
-              setIsModalOpen(true);
-            }}
-          >
-            + Add Person
-          </button>
+          <div className="header-actions-group" style={{ justifyContent: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setEditingCustomer(null);
+                setIsModalOpen(true);
+              }}
+            >
+              + Add Person
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => setIsImportOpen(true)}
+            >
+              Import List
+            </button>
+          </div>
         </div>
       )}
 
-      {/* No Search Matches */}
+      {/* No Search/Filter Matches */}
       {!loading && customers.length > 0 && filteredCustomers.length === 0 && (
         <div className="card empty-state-card">
-          <p className="text-muted">No one matches &ldquo;{searchQuery}&rdquo;.</p>
+          <p className="text-muted">No customers match this filter.</p>
           <button
             type="button"
             className="btn btn-outline"
-            onClick={() => setSearchQuery('')}
+            onClick={() => {
+              setSearchQuery('');
+              setActiveFilter('all');
+            }}
           >
             Show Everyone
           </button>
         </div>
       )}
 
-      {/* Customer Cards List (Mobile-First, Zero Sideways Scroll) */}
+      {/* Customer Cards List */}
       {!loading && filteredCustomers.length > 0 && (
         <div className="customer-list">
           {filteredCustomers.map((cust) => {
             const isSelected = selectedIds.has(cust.id);
-            const isSentToday = sentTodayIds.has(cust.id);
+            const lastMsgIso = getEffectiveLastMessaged(cust);
+            const messagedToday = isDateToday(lastMsgIso);
+            const lastMsgLabel = formatLastMessaged(lastMsgIso);
             const hasValidPhone = isValidWhatsAppPhone(cust.phone);
 
             return (
@@ -310,13 +465,16 @@ export default function Customers() {
                   <div className="customer-info" onClick={() => toggleSelectOne(cust.id)}>
                     <div className="customer-name-row">
                       <span className="customer-name">{cust.name}</span>
-                      {isSentToday && (
+                      {messagedToday && (
                         <span className="badge badge-success">Sent today</span>
                       )}
                     </div>
                     <div className="customer-phone">
                       {cust.phone ? formatDisplayPhone(cust.phone) : 'No phone number'}
                     </div>
+                    {!messagedToday && (
+                      <div className="last-messaged-text">{lastMsgLabel}</div>
+                    )}
                   </div>
                 </div>
 
@@ -383,6 +541,14 @@ export default function Customers() {
         }}
         onSave={handleSaveCustomer}
         customer={editingCustomer}
+        loading={actionLoading}
+      />
+
+      {/* Paste / CSV Import Modal */}
+      <ImportCustomersModal
+        isOpen={isImportOpen}
+        onClose={() => setIsImportOpen(false)}
+        onImport={handleBulkImport}
         loading={actionLoading}
       />
 

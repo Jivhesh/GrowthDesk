@@ -241,6 +241,9 @@ export default function BulkWhatsAppModal({
             <div className="queue-tip">
               WhatsApp will open for each person with the message typed. Just tap <strong>Send</strong> in WhatsApp, then switch back here—the next person opens automatically.
             </div>
+            <p className="pro-tier-note">
+              Free Queue (best for 5–30 messages/day) &middot; Need 200+ zero-click broadcasts? Ask about Pro Cloud API.
+            </p>
 
             <div className="modal-actions">
               <button type="button" className="btn btn-outline" onClick={onClose}>

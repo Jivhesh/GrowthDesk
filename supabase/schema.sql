@@ -35,8 +35,12 @@ create table if not exists public.customers (
   notes text,
   last_visit_date date,
   visit_count integer not null default 0,
+  last_messaged_at timestamptz,
   created_at timestamptz not null default now()
 );
+
+alter table public.customers
+  add column if not exists last_messaged_at timestamptz;
 
 -- Follow-ups
 create table if not exists public.follow_ups (

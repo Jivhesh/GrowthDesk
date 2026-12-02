@@ -6,6 +6,62 @@ export function getTodayKey() {
   return `${y}-${m}-${d}`;
 }
 
+export function getStartOfTodayIso() {
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  return now.toISOString();
+}
+
+export function getStartOfMonthIso() {
+  const now = new Date();
+  now.setDate(1);
+  now.setHours(0, 0, 0, 0);
+  return now.toISOString();
+}
+
+export function isDateToday(isoString) {
+  if (!isoString) return false;
+  const d = new Date(isoString);
+  if (isNaN(d.getTime())) return false;
+  const now = new Date();
+  return (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  );
+}
+
+export function isDateThisMonth(isoString) {
+  if (!isoString) return false;
+  const d = new Date(isoString);
+  if (isNaN(d.getTime())) return false;
+  const now = new Date();
+  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
+}
+
+export function daysSinceDate(isoString) {
+  if (!isoString) return null;
+  const d = new Date(isoString);
+  if (isNaN(d.getTime())) return null;
+  const diffMs = Date.now() - d.getTime();
+  return Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+}
+
+export function formatLastMessaged(isoString) {
+  if (!isoString) return 'Never messaged';
+  if (isDateToday(isoString)) return 'Messaged today';
+  const days = daysSinceDate(isoString);
+  if (days === null) return 'Never messaged';
+  if (days === 1) return 'Last messaged yesterday';
+  return `Last messaged ${days} days ago`;
+}
+
+export function needsFollowUp(isoString, thresholdDays = 30) {
+  if (!isoString) return true;
+  const days = daysSinceDate(isoString);
+  return days === null || days >= thresholdDays;
+}
+
 function storageKey(userId) {
   return `growthdesk_sent_${userId || 'anon'}_${getTodayKey()}`;
 }
