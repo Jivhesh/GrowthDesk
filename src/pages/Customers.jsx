@@ -3,121 +3,111 @@ import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { useAuth } from '../lib/AuthContext';
 import CustomerModal from '../components/CustomerModal';
-import FollowUpModal from '../components/FollowUpModal';
+import BulkWhatsAppModal from '../components/BulkWhatsAppModal';
+import { formatDisplayPhone, isValidWhatsAppPhone } from '../utils/whatsapp';
+import { getSentTodayIds, markCustomerSentToday } from '../utils/sentToday';
 
 export default function Customers() {
-  const { user } = useAuth();
+  const { user, business } = useAuth();
   const navigate = useNavigate();
 
   const [customers, setCustomers] = useState([]);
+  const [savedTemplates, setSavedTemplates] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState(null);
   const [actionLoading, setActionLoading] = useState(false);
 
-  // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedTag, setSelectedTag] = useState('');
+  const [selectedIds, setSelectedIds] = useState(new Set());
+  const [sentTodayIds, setSentTodayIds] = useState(() => getSentTodayIds(user?.id));
 
-  // Modal states
+  // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState(null);
   const [deletingCustomer, setDeletingCustomer] = useState(null);
+  const [bulkTargets, setBulkTargets] = useState(null); // array of customers or null
 
-  // Detail drawer & associated follow-ups
-  const [viewingCustomer, setViewingCustomer] = useState(null);
-  const [customerFollowUps, setCustomerFollowUps] = useState([]);
-  const [loadingFollowUps, setLoadingFollowUps] = useState(false);
-  const [isFollowUpModalOpen, setIsFollowUpModalOpen] = useState(false);
+  useEffect(() => {
+    setSentTodayIds(getSentTodayIds(user?.id));
+  }, [user?.id]);
 
-  const todayStr = useMemo(() => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = String(now.getMonth() + 1).padStart(2, '0');
-    const d = String(now.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }, []);
-
-  const fetchCustomers = async () => {
+  const fetchData = async () => {
     if (!user) return;
     setLoading(true);
     setErrorMsg(null);
     try {
-      const { data, error } = await supabase
-        .from('customers')
-        .select('*')
-        .order('created_at', { ascending: false });
+      const [custRes, tplRes] = await Promise.all([
+        supabase
+          .from('customers')
+          .select('id, name, phone, created_at')
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('campaigns')
+          .select('id, name, message_template')
+          .order('created_at', { ascending: false })
+      ]);
 
-      if (error) {
-        console.error('Error fetching customers:', error);
-        setErrorMsg('Failed to load customers: ' + error.message);
-      } else {
-        setCustomers(data || []);
+      if (custRes.error) throw custRes.error;
+      setCustomers(custRes.data || []);
+
+      if (!tplRes.error) {
+        setSavedTemplates(tplRes.data || []);
       }
     } catch (err) {
-      console.error('Unexpected error fetching customers:', err);
-      setErrorMsg('An unexpected error occurred while loading customers.');
+      console.error('Error loading customers:', err);
+      setErrorMsg('Could not load customers: ' + err.message);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchCustomers();
+    fetchData();
   }, [user]);
 
-  // When viewingCustomer changes, fetch their follow-ups
-  useEffect(() => {
-    if (!viewingCustomer || !user) {
-      setCustomerFollowUps([]);
-      return;
-    }
-    const fetchCustomerFollowUps = async () => {
-      setLoadingFollowUps(true);
-      try {
-        const { data, error } = await supabase
-          .from('follow_ups')
-          .select('*')
-          .eq('customer_id', viewingCustomer.id)
-          .order('due_date', { ascending: true });
-
-        if (error) throw error;
-        setCustomerFollowUps(data || []);
-      } catch (err) {
-        console.error('Error fetching customer follow-ups:', err);
-      } finally {
-        setLoadingFollowUps(false);
-      }
-    };
-    fetchCustomerFollowUps();
-  }, [viewingCustomer, user]);
-
-  // Extract all unique tags
-  const allTags = useMemo(() => {
-    const tagSet = new Set();
-    customers.forEach((c) => {
-      if (Array.isArray(c.tags)) {
-        c.tags.forEach((tag) => tag && tagSet.add(tag));
-      }
-    });
-    return Array.from(tagSet).sort();
-  }, [customers]);
-
-  // Filtered customers based on search query and tag filter
   const filteredCustomers = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    return customers.filter((cust) => {
-      const matchesName = cust.name?.toLowerCase().includes(query);
-      const matchesPhone = cust.phone?.toLowerCase().includes(query);
-      const matchesTags = Array.isArray(cust.tags) && cust.tags.some((t) => t.toLowerCase().includes(query));
-      const matchesSearch = !query || matchesName || matchesPhone || matchesTags;
-
-      const matchesSelectedTag = !selectedTag || (Array.isArray(cust.tags) && cust.tags.includes(selectedTag));
-
-      return matchesSearch && matchesSelectedTag;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter((c) => {
+      const nameMatch = c.name?.toLowerCase().includes(q);
+      const phoneMatch = c.phone?.toLowerCase().includes(q);
+      return nameMatch || phoneMatch;
     });
-  }, [customers, searchQuery, selectedTag]);
+  }, [customers, searchQuery]);
 
-  // Save handler (Add or Update)
+  const allFilteredSelected =
+    filteredCustomers.length > 0 &&
+    filteredCustomers.every((c) => selectedIds.has(c.id));
+
+  const toggleSelectAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        filteredCustomers.forEach((c) => next.delete(c.id));
+      } else {
+        filteredCustomers.forEach((c) => next.add(c.id));
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectOne = (id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const selectedCustomers = useMemo(
+    () => customers.filter((c) => selectedIds.has(c.id)),
+    [customers, selectedIds]
+  );
+
   const handleSaveCustomer = async (formData) => {
     if (!user) return;
     setActionLoading(true);
@@ -125,7 +115,7 @@ export default function Customers() {
     try {
       const { data: { session: activeSession } } = await supabase.auth.getSession();
       if (!activeSession?.user) {
-        throw new Error('Your session has expired. Please log out and sign in again.');
+        throw new Error('Your session expired. Please log out and sign in again.');
       }
       const activeUserId = activeSession.user.id;
 
@@ -133,11 +123,12 @@ export default function Customers() {
         const { data, error } = await supabase
           .from('customers')
           .update({
-            ...formData,
+            name: formData.name,
+            phone: formData.phone,
             business_id: activeUserId
           })
           .eq('id', editingCustomer.id)
-          .select()
+          .select('id, name, phone, created_at')
           .single();
 
         if (error) throw error;
@@ -146,26 +137,27 @@ export default function Customers() {
         const { data, error } = await supabase
           .from('customers')
           .insert({
-            ...formData,
+            name: formData.name,
+            phone: formData.phone,
             business_id: activeUserId
           })
-          .select()
+          .select('id, name, phone, created_at')
           .single();
 
         if (error) throw error;
         setCustomers((prev) => [data, ...prev]);
       }
+
       setIsModalOpen(false);
       setEditingCustomer(null);
     } catch (err) {
       console.error('Error saving customer:', err);
-      setErrorMsg('Failed to save customer: ' + err.message);
+      setErrorMsg('Could not save person: ' + err.message);
     } finally {
       setActionLoading(false);
     }
   };
 
-  // Delete handler with confirmation
   const handleDeleteCustomer = async () => {
     if (!deletingCustomer || !user) return;
     setActionLoading(true);
@@ -178,274 +170,211 @@ export default function Customers() {
 
       if (error) throw error;
       setCustomers((prev) => prev.filter((c) => c.id !== deletingCustomer.id));
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(deletingCustomer.id);
+        return next;
+      });
       setDeletingCustomer(null);
-      if (viewingCustomer?.id === deletingCustomer.id) {
-        setViewingCustomer(null);
-      }
     } catch (err) {
       console.error('Error deleting customer:', err);
-      setErrorMsg('Failed to delete customer: ' + err.message);
+      setErrorMsg('Could not delete person: ' + err.message);
     } finally {
       setActionLoading(false);
     }
   };
 
-  // Quick toggle complete on customer detail view
-  const handleToggleFollowUpComplete = async (fu) => {
-    if (!user) return;
-    try {
-      const nextVal = !fu.completed;
-      const { data, error } = await supabase
-        .from('follow_ups')
-        .update({
-          completed: nextVal,
-          completed_at: nextVal ? new Date().toISOString() : null
-        })
-        .eq('id', fu.id)
-        .select()
-        .single();
-
-      if (error) throw error;
-      setCustomerFollowUps((prev) => prev.map((item) => (item.id === fu.id ? data : item)));
-    } catch (err) {
-      console.error('Error toggling follow-up:', err);
-    }
-  };
-
-  // Save follow-up created directly from customer detail view
-  const handleSaveFollowUp = async (formData) => {
-    if (!user || !viewingCustomer) return;
-    try {
-      const { data, error } = await supabase
-        .from('follow_ups')
-        .insert({
-          business_id: user.id,
-          customer_id: viewingCustomer.id,
-          due_date: formData.due_date,
-          note: formData.note,
-          completed: false
-        })
-        .select()
-        .single();
-
-      if (error) throw error;
-      setCustomerFollowUps((prev) => [...prev, data]);
-      setIsFollowUpModalOpen(false);
-    } catch (err) {
-      console.error('Error adding follow-up:', err);
-      alert('Failed to save follow-up: ' + err.message);
-    }
+  const handleMarkSent = (customer, preview) => {
+    markCustomerSentToday(user?.id, customer, preview);
+    setSentTodayIds(getSentTodayIds(user?.id));
   };
 
   return (
-    <div className="page-container">
-      {/* Page Header */}
+    <div className={`page-container ${selectedCustomers.length > 0 ? 'has-sticky-bar' : ''}`}>
+      {/* Header */}
       <div className="page-header">
         <div>
           <h1 className="page-title">Customers</h1>
           <p className="page-subtitle">
-            {customers.length} total {customers.length === 1 ? 'customer' : 'customers'} enrolled
+            {customers.length} {customers.length === 1 ? 'person' : 'people'} saved
           </p>
         </div>
         <button
+          type="button"
           className="btn btn-primary"
           onClick={() => {
             setEditingCustomer(null);
             setIsModalOpen(true);
           }}
         >
-          + Add Customer
+          + Add Person
         </button>
       </div>
 
-      {/* Global Action Error */}
       {errorMsg && (
         <div className="alert alert-error" role="alert">
           {errorMsg}
         </div>
       )}
 
-      {/* Search and Filters */}
-      <div className="card" style={{ padding: '16px 20px' }}>
-        <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <div style={{ flex: '1', minWidth: '220px' }}>
+      {/* Search + Select All Bar */}
+      {!loading && customers.length > 0 && (
+        <div className="search-toolbar">
+          <input
+            type="search"
+            placeholder="Search by name or phone..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            aria-label="Search customers"
+            className="search-input"
+          />
+
+          <label className="select-all-label">
             <input
-              type="text"
-              placeholder="Search by name, phone, or tag..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              aria-label="Search customers"
+              type="checkbox"
+              checked={allFilteredSelected}
+              onChange={toggleSelectAll}
+              className="touch-checkbox"
             />
-          </div>
-
-          <div style={{ width: '200px' }}>
-            <select
-              value={selectedTag}
-              onChange={(e) => setSelectedTag(e.target.value)}
-              aria-label="Filter by tag"
-            >
-              <option value="">All Tags</option>
-              {allTags.map((tag) => (
-                <option key={tag} value={tag}>
-                  Tag: {tag}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {(searchQuery || selectedTag) && (
-            <button
-              className="btn btn-outline btn-sm"
-              onClick={() => {
-                setSearchQuery('');
-                setSelectedTag('');
-              }}
-            >
-              Clear filters
-            </button>
-          )}
+            <span>Select All ({filteredCustomers.length})</span>
+          </label>
         </div>
-      </div>
+      )}
 
-      {/* Loading State */}
+      {/* Loading */}
       {loading && (
         <div className="center-container">
           <div className="spinner"></div>
-          <p className="loading-text">Loading customers...</p>
+          <p className="loading-text">Loading your customers...</p>
         </div>
       )}
 
       {/* Empty State */}
       {!loading && customers.length === 0 && (
-        <div className="card text-center" style={{ padding: '48px 24px' }}>
-          <div style={{ fontSize: '42px', marginBottom: '12px' }}>👥</div>
-          <h3>No customers added yet</h3>
-          <p className="text-muted" style={{ maxWidth: '400px', margin: '8px auto 20px' }}>
-            Start building your private customer list to keep track of visits, preferences, and automated follow-ups.
+        <div className="card empty-state-card">
+          <div className="empty-icon" aria-hidden="true">👥</div>
+          <h2>No customers yet</h2>
+          <p className="text-muted">
+            Add your first customer with just a name and phone number.
           </p>
           <button
+            type="button"
             className="btn btn-primary"
             onClick={() => {
               setEditingCustomer(null);
               setIsModalOpen(true);
             }}
           >
-            + Add Your First Customer
+            + Add Person
           </button>
         </div>
       )}
 
-      {/* Filtered Empty State */}
+      {/* No Search Matches */}
       {!loading && customers.length > 0 && filteredCustomers.length === 0 && (
-        <div className="card text-center" style={{ padding: '36px 24px' }}>
-          <p className="text-muted">No customers match your search or filter.</p>
+        <div className="card empty-state-card">
+          <p className="text-muted">No one matches &ldquo;{searchQuery}&rdquo;.</p>
           <button
-            className="btn btn-outline btn-sm"
-            style={{ marginTop: '12px' }}
-            onClick={() => {
-              setSearchQuery('');
-              setSelectedTag('');
-            }}
+            type="button"
+            className="btn btn-outline"
+            onClick={() => setSearchQuery('')}
           >
-            Reset Search
+            Show Everyone
           </button>
         </div>
       )}
 
-      {/* Customers Table */}
+      {/* Customer Cards List (Mobile-First, Zero Sideways Scroll) */}
       {!loading && filteredCustomers.length > 0 && (
-        <div className="table-responsive">
-          <table>
-            <thead>
-              <tr>
-                <th>Customer</th>
-                <th>Phone</th>
-                <th>Tags</th>
-                <th>Visits</th>
-                <th>Last Visit</th>
-                <th style={{ textAlign: 'right' }}>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredCustomers.map((cust) => (
-                <tr key={cust.id}>
-                  <td>
-                    <div style={{ fontWeight: 600 }}>{cust.name}</div>
-                    {cust.email && <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{cust.email}</div>}
-                  </td>
-                  <td>
-                    {cust.phone ? (
-                      <span style={{ fontFamily: 'monospace', fontSize: '13px' }}>{cust.phone}</span>
-                    ) : (
-                      <span style={{ color: 'var(--text-light)', fontSize: '12px' }}>No phone</span>
-                    )}
-                  </td>
-                  <td>
-                    {Array.isArray(cust.tags) && cust.tags.length > 0 ? (
-                      <div className="tags-list">
-                        {cust.tags.map((t, idx) => (
-                          <span key={idx} className="badge">
-                            {t}
-                          </span>
-                        ))}
-                      </div>
-                    ) : (
-                      <span style={{ color: 'var(--text-light)', fontSize: '12px' }}>—</span>
-                    )}
-                  </td>
-                  <td>
-                    <span className="badge badge-success">{cust.visit_count ?? 0}</span>
-                  </td>
-                  <td>
-                    {cust.last_visit_date ? (
-                      <span style={{ fontSize: '13px' }}>{cust.last_visit_date}</span>
-                    ) : (
-                      <span style={{ color: 'var(--text-light)', fontSize: '12px' }}>Never</span>
-                    )}
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                      <button
-                        className="btn btn-outline btn-sm"
-                        title="View details & follow-ups"
-                        onClick={() => setViewingCustomer(cust)}
-                      >
-                        View
-                      </button>
-                      <button
-                        className="btn btn-outline btn-sm"
-                        title="Edit customer"
-                        onClick={() => {
-                          setEditingCustomer(cust);
-                          setIsModalOpen(true);
-                        }}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        className="btn btn-outline btn-sm"
-                        title="Open WhatsApp message generator"
-                        onClick={() => navigate('/messages', { state: { selectedCustomerId: cust.id } })}
-                      >
-                        💬
-                      </button>
-                      <button
-                        className="btn btn-danger-outline btn-sm"
-                        title="Delete customer"
-                        onClick={() => setDeletingCustomer(cust)}
-                      >
-                        Delete
-                      </button>
+        <div className="customer-list">
+          {filteredCustomers.map((cust) => {
+            const isSelected = selectedIds.has(cust.id);
+            const isSentToday = sentTodayIds.has(cust.id);
+            const hasValidPhone = isValidWhatsAppPhone(cust.phone);
+
+            return (
+              <div
+                key={cust.id}
+                className={`customer-card ${isSelected ? 'selected' : ''}`}
+              >
+                <div className="customer-card-main">
+                  <label className="checkbox-hit-area" aria-label={`Select ${cust.name}`}>
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => toggleSelectOne(cust.id)}
+                      className="touch-checkbox"
+                    />
+                  </label>
+
+                  <div className="customer-info" onClick={() => toggleSelectOne(cust.id)}>
+                    <div className="customer-name-row">
+                      <span className="customer-name">{cust.name}</span>
+                      {isSentToday && (
+                        <span className="badge badge-success">Sent today</span>
+                      )}
                     </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    <div className="customer-phone">
+                      {cust.phone ? formatDisplayPhone(cust.phone) : 'No phone number'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="customer-card-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-send-single"
+                    disabled={!hasValidPhone}
+                    onClick={() => setBulkTargets([cust])}
+                  >
+                    Send WhatsApp
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => {
+                      setEditingCustomer(cust);
+                      setIsModalOpen(true);
+                    }}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger-outline"
+                    onClick={() => setDeletingCustomer(cust)}
+                    aria-label={`Delete ${cust.name}`}
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
-      {/* Customer Create/Edit Modal */}
+      {/* Sticky Bulk Action Bar */}
+      {selectedCustomers.length > 0 && (
+        <div className="sticky-bulk-bar" role="region" aria-label="Bulk messaging">
+          <button
+            type="button"
+            className="btn btn-outline bulk-clear-btn"
+            onClick={() => setSelectedIds(new Set())}
+          >
+            Clear
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary bulk-send-btn"
+            onClick={() => setBulkTargets(selectedCustomers)}
+          >
+            Message Selected ({selectedCustomers.length})
+          </button>
+        </div>
+      )}
+
+      {/* Quick Add / Edit Modal */}
       <CustomerModal
         isOpen={isModalOpen}
         onClose={() => {
@@ -457,172 +386,17 @@ export default function Customers() {
         loading={actionLoading}
       />
 
-      {/* Customer Detail Drawer / Modal with Follow-ups */}
-      {viewingCustomer && (
-        <div className="modal-overlay" onClick={() => setViewingCustomer(null)} role="dialog" aria-modal="true">
-          <div className="modal-content" style={{ maxWidth: '640px' }} onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2 className="modal-title">{viewingCustomer.name}</h2>
-              <button
-                type="button"
-                className="modal-close"
-                onClick={() => setViewingCustomer(null)}
-                aria-label="Close"
-              >
-                &times;
-              </button>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '14px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                <div>
-                  <strong>Phone:</strong>{' '}
-                  {viewingCustomer.phone ? (
-                    <span style={{ fontFamily: 'monospace' }}>{viewingCustomer.phone}</span>
-                  ) : (
-                    <span className="text-muted">Not specified</span>
-                  )}
-                </div>
-                <div>
-                  <strong>Email:</strong> {viewingCustomer.email || <span className="text-muted">Not specified</span>}
-                </div>
-                <div>
-                  <strong>Visit Count:</strong> {viewingCustomer.visit_count ?? 0}
-                </div>
-                <div>
-                  <strong>Last Visit:</strong>{' '}
-                  {viewingCustomer.last_visit_date || <span className="text-muted">No visits recorded</span>}
-                </div>
-              </div>
-
-              <div>
-                <strong>Tags:</strong>
-                <div className="tags-list" style={{ marginTop: '6px' }}>
-                  {Array.isArray(viewingCustomer.tags) && viewingCustomer.tags.length > 0 ? (
-                    viewingCustomer.tags.map((t, idx) => (
-                      <span key={idx} className="badge">
-                        {t}
-                      </span>
-                    ))
-                  ) : (
-                    <span className="text-muted">No tags</span>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <strong>Notes / Preferences:</strong>
-                <div
-                  style={{
-                    backgroundColor: 'var(--bg-page)',
-                    border: '1px solid var(--border-color)',
-                    borderRadius: 'var(--radius-sm)',
-                    padding: '8px 12px',
-                    marginTop: '4px',
-                    whiteSpace: 'pre-wrap'
-                  }}
-                >
-                  {viewingCustomer.notes || <span className="text-muted">No notes recorded.</span>}
-                </div>
-              </div>
-
-              {/* Follow-ups section inside Customer Detail */}
-              <div style={{ marginTop: '12px', borderTop: '1px solid var(--border-color)', paddingTop: '16px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-                  <h3 style={{ fontSize: '15px', fontWeight: 600 }}>Scheduled Follow-ups</h3>
-                  <button
-                    type="button"
-                    className="btn btn-outline btn-sm"
-                    onClick={() => setIsFollowUpModalOpen(true)}
-                  >
-                    + Add Follow-up
-                  </button>
-                </div>
-
-                {loadingFollowUps ? (
-                  <p className="text-muted" style={{ fontSize: '13px' }}>Loading follow-ups...</p>
-                ) : customerFollowUps.length === 0 ? (
-                  <p className="text-muted" style={{ fontSize: '13px', fontStyle: 'italic' }}>
-                    No follow-ups scheduled for {viewingCustomer.name}.
-                  </p>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {customerFollowUps.map((fu) => {
-                      const isOverdue = !fu.completed && fu.due_date < todayStr;
-                      return (
-                        <div
-                          key={fu.id}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            padding: '8px 12px',
-                            borderRadius: 'var(--radius-sm)',
-                            border: `1px solid ${isOverdue ? 'var(--danger-border)' : 'var(--border-color)'}`,
-                            backgroundColor: isOverdue ? 'var(--danger-light)' : 'var(--bg-page)',
-                            fontSize: '13px'
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                            <input
-                              type="checkbox"
-                              checked={fu.completed}
-                              onChange={() => handleToggleFollowUpComplete(fu)}
-                              aria-label="Toggle completed"
-                            />
-                            <div>
-                              <span style={{ fontWeight: 600 }}>{fu.due_date}</span>
-                              {isOverdue && (
-                                <span className="badge badge-danger" style={{ marginLeft: '6px' }}>
-                                  OVERDUE
-                                </span>
-                              )}
-                              {fu.completed && (
-                                <span className="badge badge-success" style={{ marginLeft: '6px' }}>
-                                  Done
-                                </span>
-                              )}
-                              <div style={{ color: 'var(--text-muted)', marginTop: '2px' }}>
-                                {fu.note || 'No note'}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="modal-actions" style={{ marginTop: '24px' }}>
-              <button
-                className="btn btn-outline"
-                onClick={() => setViewingCustomer(null)}
-              >
-                Close
-              </button>
-              <button
-                className="btn btn-primary"
-                onClick={() => {
-                  const target = viewingCustomer;
-                  setViewingCustomer(null);
-                  navigate('/messages', { state: { selectedCustomerId: target.id } });
-                }}
-              >
-                💬 WhatsApp Message
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Delete Confirmation Modal */}
+      {/* Delete Confirmation */}
       {deletingCustomer && (
-        <div className="modal-overlay" onClick={() => setDeletingCustomer(null)} role="dialog" aria-modal="true">
+        <div
+          className="modal-overlay"
+          onClick={() => setDeletingCustomer(null)}
+          role="dialog"
+          aria-modal="true"
+        >
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2 className="modal-title">Delete Customer</h2>
+              <h2 className="modal-title">Remove {deletingCustomer.name}?</h2>
               <button
                 type="button"
                 className="modal-close"
@@ -632,11 +406,8 @@ export default function Customers() {
                 &times;
               </button>
             </div>
-            <p style={{ fontSize: '14px', lineHeight: '1.6', color: 'var(--text-main)' }}>
-              Are you sure you want to delete <strong>{deletingCustomer.name}</strong>?
-            </p>
-            <p className="text-muted" style={{ fontSize: '13px', marginTop: '8px' }}>
-              ⚠️ This will also permanently delete all follow-ups and history associated with this customer. This action cannot be undone.
+            <p className="text-muted" style={{ fontSize: '15px' }}>
+              This will remove <strong>{deletingCustomer.name}</strong> from your customer list.
             </p>
             <div className="modal-actions">
               <button
@@ -653,24 +424,23 @@ export default function Customers() {
                 onClick={handleDeleteCustomer}
                 disabled={actionLoading}
               >
-                {actionLoading ? 'Deleting...' : 'Yes, Delete Customer'}
+                {actionLoading ? 'Removing...' : 'Yes, Remove'}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Follow-up modal from customer detail view */}
-      {viewingCustomer && (
-        <FollowUpModal
-          isOpen={isFollowUpModalOpen}
-          onClose={() => setIsFollowUpModalOpen(false)}
-          onSave={handleSaveFollowUp}
-          customers={[viewingCustomer]}
-          initialCustomerId={viewingCustomer.id}
-          loading={false}
-        />
-      )}
+      {/* Smart Bulk WhatsApp Queue Modal */}
+      <BulkWhatsAppModal
+        isOpen={Boolean(bulkTargets)}
+        onClose={() => setBulkTargets(null)}
+        customers={bulkTargets || []}
+        savedTemplates={savedTemplates}
+        businessName={business?.name}
+        onMarkSent={handleMarkSent}
+        onFinishToSentToday={() => navigate('/sent-today')}
+      />
     </div>
   );
 }

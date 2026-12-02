@@ -1,18 +1,17 @@
-import React from "react";
-import { BrowserRouter, Routes, Route } from "react-router-dom";
-import { AuthProvider } from "./lib/AuthContext";
-import { ThemeProvider } from "./lib/ThemeContext";
-import ProtectedRoute from "./components/ProtectedRoute";
-import Layout from "./components/Layout";
-import Login from "./pages/Login";
-import SignUp from "./pages/SignUp";
-import Dashboard from "./pages/Dashboard";
-import Customers from "./pages/Customers";
-import FollowUps from "./pages/FollowUps";
-import Messages from "./pages/Messages";
-import Campaigns from "./pages/Campaigns";
-import Settings from "./pages/Settings";
-import NotFound from "./pages/NotFound";
+import React from 'react';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { AuthProvider } from './lib/AuthContext';
+import { ThemeProvider } from './lib/ThemeContext';
+import ProtectedRoute from './components/ProtectedRoute';
+import Layout from './components/Layout';
+import Login from './pages/Login';
+import SignUp from './pages/SignUp';
+import ForgotPassword from './pages/ForgotPassword';
+import ResetPassword from './pages/ResetPassword';
+import Customers from './pages/Customers';
+import Templates from './pages/Templates';
+import SentToday from './pages/SentToday';
+import NotFound from './pages/NotFound';
 
 export default function App() {
   return (
@@ -23,8 +22,10 @@ export default function App() {
             {/* Public routes */}
             <Route path="/login" element={<Login />} />
             <Route path="/signup" element={<SignUp />} />
+            <Route path="/forgot-password" element={<ForgotPassword />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
 
-            {/* Protected routes wrapped in Layout */}
+            {/* Protected routes wrapped in minimalist 3-tab Layout */}
             <Route
               element={
                 <ProtectedRoute>
@@ -32,12 +33,16 @@ export default function App() {
                 </ProtectedRoute>
               }
             >
-              <Route path="/" element={<Dashboard />} />
+              <Route path="/" element={<Navigate to="/customers" replace />} />
               <Route path="/customers" element={<Customers />} />
-              <Route path="/follow-ups" element={<FollowUps />} />
-              <Route path="/messages" element={<Messages />} />
-              <Route path="/campaigns" element={<Campaigns />} />
-              <Route path="/settings" element={<Settings />} />
+              <Route path="/templates" element={<Templates />} />
+              <Route path="/sent-today" element={<SentToday />} />
+
+              {/* Legacy routes redirect cleanly */}
+              <Route path="/follow-ups" element={<Navigate to="/customers" replace />} />
+              <Route path="/messages" element={<Navigate to="/customers" replace />} />
+              <Route path="/campaigns" element={<Navigate to="/templates" replace />} />
+              <Route path="/settings" element={<Navigate to="/customers" replace />} />
             </Route>
 
             {/* 404 Route */}

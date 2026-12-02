@@ -126,16 +126,28 @@ By default, Supabase sends a verification email before allowing new users to sig
 
 ---
 
-## 7. Adding the Vercel URL to Supabase Auth URLs
+## 7. Configuring Supabase Auth URLs (GitHub Pages & Vercel)
 
-After your Vercel deployment completes:
-1. Copy your live Vercel production URL (e.g., `https://growth-desk.vercel.app`).
-2. Go to your **Supabase Dashboard** → **Authentication** → **URL Configuration**.
-3. Set **Site URL** to your Vercel URL: `https://growth-desk.vercel.app`.
-4. In **Redirect URLs**, add:
-   - `https://growth-desk.vercel.app/**`
+> **Why did my reset email redirect to `http://localhost:3000`?**  
+> Supabase's default **Site URL** is `http://localhost:3000`. If your live domain is not listed in **Redirect URLs**, Supabase ignores the app's `redirectTo` and falls back to `http://localhost:3000`.
+
+### For GitHub Pages (`npm run deploy`)
+1. Go to your **Supabase Dashboard** → **Authentication** → **URL Configuration**.
+2. Set **Site URL** to:
+   - `https://jivhesh.github.io/GrowthDesk/`
+3. In **Redirect URLs**, add both:
+   - `https://jivhesh.github.io/GrowthDesk/**`
    - `http://localhost:5173/**` (for local development)
-5. Click **Save**.
+4. Click **Save**.
+
+### Optional: Enable 6-Digit Email Codes (OTP)
+If you also want users to enter a 6-digit code directly inside GrowthDesk (without needing redirect links at all):
+1. Go to **Supabase Dashboard** → **Authentication** → **Email Templates**.
+2. In **Reset Password** and **Confirm Signup**, include `{{ .Token }}` (e.g., `Your verification code is: {{ .Token }}`) and save.
+
+### For Vercel
+1. Set **Site URL** to your Vercel URL (e.g., `https://growth-desk.vercel.app`).
+2. Add `https://growth-desk.vercel.app/**` and `http://localhost:5173/**` to **Redirect URLs** and click **Save**.
 
 ---
 
@@ -169,13 +181,17 @@ GROWTH DESK/
     ├── main.jsx
     ├── App.jsx
     ├── lib/
-    │   ├── supabaseClient.js   # Supabase client with graceful fallback
-    │   ├── AuthContext.jsx      # Auth state & business profile provider
+    │   ├── supabaseClient.js   # Supabase client & initial URL auth capture
+    │   ├── authUtils.js        # Dynamic redirect URLs, token parsing, validation
+    │   ├── AuthContext.jsx     # Auth state, recovery session, & business profile
     │   ├── phoneUtils.js       # Phone normalization & WhatsApp links
     │   └── dataTools.js        # CSV export, JSON backup & relational restore
     ├── components/
+    │   ├── AuthShell.jsx       # Shared auth card shell with tabs & theme toggle
+    │   ├── PasswordInput.jsx   # Password field with eye toggle & strength meter
+    │   ├── RecoveryAssistPanel.jsx # Manual link & 6-digit OTP verification helper
     │   ├── Layout.jsx          # Desktop sidebar + mobile bottom nav
-    │   ├── ProtectedRoute.jsx  # Auth guard
+    │   ├── ProtectedRoute.jsx  # Auth & recovery session guard
     │   ├── CustomerModal.jsx   # Add/Edit customer modal
     │   ├── FollowUpModal.jsx   # Schedule follow-up modal
     │   └── CampaignModal.jsx   # Create/Edit broadcast campaign modal
@@ -185,9 +201,11 @@ GROWTH DESK/
     │   ├── FollowUps.jsx       # Follow-up reminders, overdue highlights
     │   ├── Messages.jsx        # 1-click WhatsApp message generator
     │   ├── Campaigns.jsx       # Broadcast campaigns & safe send queue
-    │   ├── Settings.jsx        # Business profile & data backup / restore
-    │   ├── Login.jsx           # Sign in
-    │   ├── SignUp.jsx          # Sign up with business profile
+    │   ├── Settings.jsx        # Business profile, password change & backups
+    │   ├── Login.jsx           # Sign in & unconfirmed email verification
+    │   ├── SignUp.jsx          # Sign up with business profile & email step
+    │   ├── ForgotPassword.jsx  # Password reset request & manual recovery
+    │   ├── ResetPassword.jsx   # Set new password from recovery session
     │   └── NotFound.jsx        # 404 page
     └── styles/
         └── global.css          # Plain responsive CSS

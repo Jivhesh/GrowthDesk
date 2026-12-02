@@ -1,240 +1,199 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../lib/AuthContext';
-import { supabase } from '../lib/supabaseClient';
-
-function formatAuthError(message) {
-  if (!message) return 'Authentication failed. Please try again.';
-  const lower = message.toLowerCase();
-  if (lower.includes('rate limit')) {
-    return 'Email rate limit exceeded (Supabase free tier allows 2 auth emails/hour). Wait a bit, or turn off "Confirm email" in Supabase Dashboard → Authentication → Providers → Email.';
-  }
-  if (lower.includes('invalid login credentials')) {
-    return 'Invalid email or password. Double-check your password (use the eye icon) or reset it with "Forgot password?".';
-  }
-  return message;
-}
+import { formatAuthError, validateEmail } from '../lib/authUtils';
+import AuthShell from '../components/AuthShell';
+import PasswordInput from '../components/PasswordInput';
+import RecoveryAssistPanel from '../components/RecoveryAssistPanel';
 
 export default function Login() {
-  const { signIn, updatePassword, passwordRecovery, user, session, isConfigured } = useAuth();
+  const {
+    signIn,
+    resendConfirmation,
+    passwordRecovery,
+    user,
+    session,
+    clearAuthNotice,
+  } = useAuth();
+
   const navigate = useNavigate();
   const location = useLocation();
   const from = location.state?.from?.pathname || '/';
 
+  const [email, setEmail] = useState(location.state?.email || '');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState(null);
+  const [showConfirmationNeeded, setShowConfirmationNeeded] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [showManualVerify, setShowManualVerify] = useState(false);
+
+  // Redirect on successful auth or when password recovery is requested
   useEffect(() => {
-    if (user && session && !passwordRecovery) {
+    if (passwordRecovery) {
+      navigate('/reset-password', { replace: true });
+      return;
+    }
+    if (user && session) {
       navigate(from, { replace: true });
     }
   }, [user, session, passwordRecovery, from, navigate]);
 
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [newPassword, setNewPassword] = useState('');
-  const [resetCooldown, setResetCooldown] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState(null);
-  const [infoMsg, setInfoMsg] = useState(null);
-
+  // Countdown timer for the “Resend verification email” button
   useEffect(() => {
-    if (resetCooldown <= 0) return;
-    const t = setTimeout(() => setResetCooldown((c) => c - 1), 1000);
-    return () => clearTimeout(t);
-  }, [resetCooldown]);
+    if (resendCooldown <= 0) return;
+    const timer = setTimeout(() => setResendCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [resendCooldown]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!email.trim() || !password) {
-      setErrorMsg('Please enter both email and password.');
+    clearAuthNotice();
+
+    const trimmedEmail = email.trim();
+
+    if (!trimmedEmail || !password) {
+      setErrorMsg('Please enter both your email address and password.');
       return;
     }
+    if (!validateEmail(trimmedEmail)) {
+      setErrorMsg('Please enter a valid email address.');
+      return;
+    }
+
     setLoading(true);
     setErrorMsg(null);
-    setInfoMsg(null);
+    setShowConfirmationNeeded(false);
+
     try {
-      await signIn({ email, password });
+      await signIn({ email: trimmedEmail, password });
       navigate(from, { replace: true });
     } catch (err) {
-      console.error('Login error:', err);
-      setErrorMsg(formatAuthError(err.message));
+      const msg = String(err?.message || '').toLowerCase();
+      if (msg.includes('email not confirmed')) {
+        setShowConfirmationNeeded(true);
+      }
+      setErrorMsg(formatAuthError(err));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleResetPassword = async () => {
-    if (resetCooldown > 0) return;
-    if (!email.trim()) {
-      setErrorMsg('Enter your email address above first, then click Forgot password.');
-      return;
-    }
-    if (!supabase) return;
-    setLoading(true);
-    setErrorMsg(null);
-    setInfoMsg(null);
-    try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-        redirectTo: window.location.origin + import.meta.env.BASE_URL + 'login'
-      });
-      if (error) throw error;
-      setResetCooldown(60);
-      setInfoMsg('Password reset link sent! Check your email inbox.');
-    } catch (err) {
-      setErrorMsg(formatAuthError(err.message));
-    } finally {
-      setLoading(false);
-    }
-  };
+  const handleResendConfirmation = async () => {
+    const trimmedEmail = email.trim();
+    if (!validateEmail(trimmedEmail) || resendCooldown > 0) return;
 
-  const handleUpdatePassword = async (e) => {
-    e.preventDefault();
-    if (newPassword.length < 6) {
-      setErrorMsg('New password must be at least 6 characters long.');
-      return;
-    }
     setLoading(true);
     setErrorMsg(null);
     try {
-      await updatePassword(newPassword);
-      navigate('/', { replace: true });
+      await resendConfirmation(trimmedEmail);
+      setResendCooldown(60);
     } catch (err) {
-      setErrorMsg(formatAuthError(err.message));
+      setErrorMsg(formatAuthError(err));
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="auth-container">
-      <div className="auth-card">
-        <div className="auth-header">
-          <span className="auth-brand-logo">📈</span>
-          <h1>Welcome to GrowthDesk</h1>
-          <p>Sign in to manage your customers and growth campaigns</p>
-        </div>
-
-        {!isConfigured && (
-          <div className="alert alert-warning" role="alert">
-            ⚠️ Supabase credentials missing. Check <code>.env</code> file.
-          </div>
-        )}
-
-        {errorMsg && (
-          <div className="alert alert-error" role="alert">
-            {errorMsg}
-          </div>
-        )}
-
-        {infoMsg && (
-          <div className="alert alert-success" role="status">
-            {infoMsg}
-          </div>
-        )}
-
-        {passwordRecovery ? (
-          <form onSubmit={handleUpdatePassword} className="auth-form" noValidate>
-            <div className="form-group">
-              <label htmlFor="new-password">New Password (min 6 chars)</label>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  id="new-password"
-                  type={showPassword ? 'text' : 'password'}
-                  placeholder="••••••••"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  required
-                  disabled={loading}
-                  autoComplete="new-password"
-                  style={{ flex: 1 }}
-                />
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setShowPassword((s) => !s)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                >
-                  {showPassword ? 'Hide' : 'Show'}
-                </button>
-              </div>
-            </div>
-            <button type="submit" className="btn btn-primary btn-block" disabled={loading}>
-              {loading ? 'Updating...' : 'Set New Password'}
-            </button>
-          </form>
-        ) : (
-        <form onSubmit={handleSubmit} className="auth-form" noValidate>
-          <div className="form-group">
-            <label htmlFor="login-email">Email Address</label>
-            <input
-              id="login-email"
-              type="email"
-              placeholder="you@yourbusiness.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              disabled={loading}
-              autoComplete="email"
-            />
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="login-password">Password</label>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <input
-                id="login-password"
-                type={showPassword ? 'text' : 'password'}
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                disabled={loading}
-                autoComplete="current-password"
-                style={{ flex: 1 }}
-              />
+    <AuthShell
+      title="Welcome to GrowthDesk"
+      subtitle="Sign in to manage your customers, follow‑ups, and campaigns"
+      activeTab="login"
+      footer={
+        <p>
+          Don’t have an account yet?{' '}
+          <Link to="/signup">Create an account</Link>
+        </p>
+      }
+    >
+      {/* Error / Confirmation needed block */}
+      {errorMsg && (
+        <div className="alert alert-error" role="alert">
+          <p>{errorMsg}</p>
+          {showConfirmationNeeded && (
+            <div className="inline-alert-actions">
               <button
                 type="button"
-                className="btn btn-secondary"
-                onClick={() => setShowPassword((s) => !s)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="btn btn-outline btn-sm"
+                onClick={handleResendConfirmation}
+                disabled={loading || resendCooldown > 0}
               >
-                {showPassword ? 'Hide' : 'Show'}
+                {resendCooldown > 0
+                  ? `Resend email (${resendCooldown}s)`
+                  : 'Resend verification email'}
               </button>
-            </div>
-          </div>
-
-          <button type="submit" className="btn btn-primary btn-block" disabled={loading}>
-            {loading ? 'Signing in...' : 'Sign In'}
-          </button>
-        </form>
-        )}
-
-        <div className="auth-footer">
-          {!passwordRecovery && (
-            <p>
               <button
                 type="button"
-                onClick={handleResetPassword}
-                disabled={loading || resetCooldown > 0}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: 'var(--primary)',
-                  cursor: resetCooldown > 0 ? 'not-allowed' : 'pointer',
-                  padding: 0,
-                  fontSize: 'inherit',
-                  textDecoration: 'underline'
-                }}
+                className="btn btn-outline btn-sm"
+                onClick={() => setShowManualVerify((v) => !v)}
               >
-                {resetCooldown > 0 ? `Forgot password? (${resetCooldown}s)` : 'Forgot password?'}
+                {showManualVerify ? 'Hide manual check' : 'Paste link / code'}
               </button>
-            </p>
+            </div>
           )}
-          <p style={{ marginTop: 8 }}>
-            Don't have an account yet? <Link to="/signup">Create an account</Link>
-          </p>
         </div>
-      </div>
-    </div>
+      )}
+
+      {/* Manual verification panel */}
+      {showManualVerify && (
+        <RecoveryAssistPanel
+          email={email.trim()}
+          expectedType="signup"
+          title="Verify your email manually"
+          description="If your confirmation link went to localhost:3000 or you received a 6‑digit code, paste it below to verify."
+          inputLabel="Paste Confirmation Link URL or 6‑Digit Code"
+          submitLabel="Verify & Sign In"
+          onVerified={() => {
+            setShowManualVerify(false);
+            navigate(from, { replace: true });
+          }}
+        />
+      )}
+
+      {/* Login form */}
+      <form onSubmit={handleSubmit} className="auth-form" noValidate>
+        <div className="form-group">
+          <label htmlFor="login-email">Email Address</label>
+          <input
+            id="login-email"
+            type="email"
+            placeholder="you@yourbusiness.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+            disabled={loading}
+            autoComplete="email"
+          />
+        </div>
+
+        <PasswordInput
+          id="login-password"
+          label="Password"
+          labelRight={
+            <Link
+              to="/forgot-password"
+              state={{ email: email.trim() }}
+              className="form-label-link"
+            >
+              Forgot password?
+            </Link>
+          }
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          required
+          disabled={loading}
+          autoComplete="current-password"
+        />
+
+        <button
+          type="submit"
+          className="btn btn-primary btn-block"
+          disabled={loading}
+        >
+          {loading ? 'Signing in...' : 'Sign In'}
+        </button>
+      </form>
+    </AuthShell>
   );
 }
-

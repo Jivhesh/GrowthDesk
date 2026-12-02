@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { useAuth } from '../lib/AuthContext';
 import { useTheme } from '../lib/ThemeContext';
+import { formatAuthError } from '../lib/authUtils';
+import PasswordInput from '../components/PasswordInput';
 import {
   exportCustomersToCsv,
   downloadJsonBackup,
@@ -20,7 +22,7 @@ const BUSINESS_TYPES = [
 ];
 
 export default function Settings() {
-  const { user, business, refreshBusiness } = useAuth();
+  const { user, business, refreshBusiness, changePassword } = useAuth();
   const { theme, setTheme, themes } = useTheme();
   const fileInputRef = useRef(null);
 
@@ -40,6 +42,14 @@ export default function Settings() {
 
   // Backup restore state
   const [pendingRestore, setPendingRestore] = useState(null);
+
+  // Account security / change password state
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState(null);
+  const [passwordSuccess, setPasswordSuccess] = useState(null);
 
   useEffect(() => {
     if (business) {
@@ -81,6 +91,39 @@ export default function Settings() {
       setSettingsError('Failed to update business profile: ' + err.message);
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleChangePassword = async (e) => {
+    e.preventDefault();
+    setPasswordError(null);
+    setPasswordSuccess(null);
+
+    if (!currentPassword) {
+      setPasswordError('Please enter your current password.');
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPasswordError('New password must be at least 6 characters long.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordError('New passwords do not match.');
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      await changePassword({ currentPassword, newPassword });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPasswordSuccess('Your account password has been updated!');
+      setTimeout(() => setPasswordSuccess(null), 5000);
+    } catch (err) {
+      setPasswordError(formatAuthError(err));
+    } finally {
+      setSavingPassword(false);
     }
   };
 
@@ -415,6 +458,71 @@ export default function Settings() {
               )}
             </div>
           </div>
+        </div>
+
+        {/* Account Security & Change Password Card */}
+        <div className="card">
+          <h2 className="card-title">Account &amp; Security</h2>
+          <p className="text-muted" style={{ fontSize: '13px', marginBottom: '16px' }}>
+            Signed in as <strong>{user?.email}</strong>. Update your account password anytime.
+          </p>
+
+          {passwordError && (
+            <div className="alert alert-error" role="alert">
+              {passwordError}
+            </div>
+          )}
+          {passwordSuccess && (
+            <div className="alert alert-success" role="status">
+              {passwordSuccess}
+            </div>
+          )}
+
+          <form onSubmit={handleChangePassword} noValidate>
+            <PasswordInput
+              id="settings-current-password"
+              label="Current Password"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              required
+              disabled={savingPassword}
+              autoComplete="current-password"
+            />
+
+            <PasswordInput
+              id="settings-new-password"
+              label="New Password (min 6 chars)"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              required
+              disabled={savingPassword}
+              autoComplete="new-password"
+              showStrength
+            />
+
+            <PasswordInput
+              id="settings-confirm-password"
+              label="Confirm New Password"
+              value={confirmNewPassword}
+              onChange={(e) => setConfirmNewPassword(e.target.value)}
+              required
+              disabled={savingPassword}
+              autoComplete="new-password"
+              hint={
+                confirmNewPassword && newPassword !== confirmNewPassword ? (
+                  <span style={{ color: 'var(--danger)' }}>
+                    New passwords do not match yet.
+                  </span>
+                ) : null
+              }
+            />
+
+            <div style={{ marginTop: '20px' }}>
+              <button type="submit" className="btn btn-primary" disabled={savingPassword}>
+                {savingPassword ? 'Updating...' : 'Update Password'}
+              </button>
+            </div>
+          </form>
         </div>
 
         {/* Minimalist Monkeytype-Style Theme Selector Card */}
