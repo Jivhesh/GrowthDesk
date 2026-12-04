@@ -39,12 +39,18 @@ export function isDateThisMonth(isoString) {
   return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
 }
 
+// Whole calendar days between the given date and today (local time).
+// Using calendar days (not elapsed 24h blocks) keeps this consistent with
+// isDateToday: something sent late yesterday is 1 day ago, never "0 days ago".
 export function daysSinceDate(isoString) {
   if (!isoString) return null;
   const d = new Date(isoString);
   if (isNaN(d.getTime())) return null;
-  const diffMs = Date.now() - d.getTime();
-  return Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const startOfThen = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const diffDays = Math.round((startOfToday - startOfThen) / (1000 * 60 * 60 * 24));
+  return Math.max(0, diffDays);
 }
 
 export function formatLastMessaged(isoString) {
